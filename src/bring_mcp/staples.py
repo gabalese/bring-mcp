@@ -14,7 +14,7 @@ from bring_api import BringItemOperation
 from bring_api.exceptions import BringException
 
 from .accounts import OWNER, Accounts
-from .bring_client import BringClient
+from .bring_client import BringClient, find, join_spec
 from .store import Store, db_path
 
 
@@ -37,10 +37,12 @@ async def add_missing_staples(
     to_buy, _ = await client.items(list_uuid)
     changes = []
     for staple in get_staples(store, subject):
-        if await client.lookup(list_uuid, to_buy, staple["name"]):
+        if find(to_buy, staple["name"]):
             continue
-        item_id = await client.catalog_name(list_uuid, staple["name"])
-        changes.append({"itemId": item_id, "spec": staple.get("spec", ""), "uuid": None})
+        item_id, qualifier, _ = await client.resolve(list_uuid, staple["name"])
+        if find(to_buy, item_id):
+            continue
+        changes.append({"itemId": item_id, "spec": join_spec(qualifier, staple.get("spec", "")), "uuid": None})
     await client.apply(list_uuid, changes, BringItemOperation.ADD)
     return {"list": name, "added": [c["itemId"] for c in changes]}
 

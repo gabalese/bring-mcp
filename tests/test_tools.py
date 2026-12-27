@@ -9,7 +9,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from bring_mcp import tools
-from bring_mcp.bring_client import BringClient, Item, normalize
+from bring_mcp.bring_client import BringClient, Item, Resolved, normalize
 from bring_mcp.staples import set_staples
 from bring_mcp.store import Store
 
@@ -36,6 +36,18 @@ class FakeClient(BringClient):
     async def catalog_name(self, list_uuid, name):
         return CATALOG.get(normalize(name), name.strip())
 
+    async def resolve(self, list_uuid, name):
+        """The catalog item, or the last word as the item and the rest as its qualifier."""
+        if hit := CATALOG.get(normalize(name)):
+            return Resolved(hit, "", True)
+        *rest, head = name.split()
+        if rest and (hit := CATALOG.get(normalize(head))):
+            return Resolved(hit, " ".join(rest), True)
+        return Resolved(name.strip(), "", False)
+
+    async def language(self, list_uuid):
+        return "fr-FR"
+
     async def _ensure_list_settings(self, list_uuid):
         pass
 
@@ -60,7 +72,10 @@ def test_add_items_merges_and_uses_catalog_names(env):
     client, _, call = env
     out = call("add_items", items=[{"name": "tomate", "spec": "6"}, {"name": "lait", "spec": "2 L"}])
     # The list name is reported, not the last item name.
-    assert out == {"list": "Courses", "added": ["Tomates"], "merged": ["Lait (1 L + 2 L)"]}
+    assert out == {
+        "list": "Courses", "language": "fr-FR", "added": ["Tomates (6)"], "merged": ["Lait (1 L + 2 L)"],
+        "not_in_catalog": [],
+    }
     changes, op = client.applied[0]
     assert op == BringItemOperation.ADD
     assert {"itemId": "Tomates", "spec": "6", "uuid": None} in changes
@@ -70,7 +85,7 @@ def test_add_items_merges_and_uses_catalog_names(env):
 def test_add_items_merges_an_item_named_in_another_language(env):
     client, _, call = env
     out = call("add_items", items=[{"name": "Milk", "spec": "300ml"}])
-    assert out == {"list": "Courses", "added": [], "merged": ["Lait (1 L + 300ml)"]}
+    assert out["added"] == [] and out["merged"] == ["Lait (1 L + 300ml)"]
 
 
 def test_list_is_chosen_by_name_case_insensitively(env):
@@ -208,3 +223,70 @@ def test_staples_command_goes_through_every_account(tmp_path, monkeypatch, capsy
     monkeypatch.setattr(FakeClient, "from_env", classmethod(lambda cls: cls()), raising=False)
     assert asyncio.run(staples._main()) == 0
     assert capsys.readouterr().out.splitlines() == ["Courses: Pain", "ann@example.com, Courses: Lait"]
+
+
+# --- qualifiers in the name, names outside the catalog ---
+
+def test_add_items_moves_a_qualifier_to_the_spec(env):
+    client, _, call = env
+    out = call("add_items", items=[{"name": "sliced tomate"}, {"name": "frais oeuf", "spec": "6"}])
+    assert out["added"] == ["Tomates (sliced)", "Oeufs (frais, 6)"] and out["not_in_catalog"] == []
+    changes, _ = client.applied[0]
+    assert [(c["itemId"], c["spec"]) for c in changes] == [("Tomates", "sliced"), ("Oeufs", "frais, 6")]
+
+
+def test_two_variants_of_one_item_make_one_change(env):
+    """Bring holds one entry per item: neither variant may overwrite the other."""
+    client, _, call = env
+    out = call("add_items", items=[
+        {"name": "sliced tomate"}, {"name": "cherry tomate", "spec": "250 g"},
+        {"name": "entier lait"}, {"name": "lait", "spec": "2 L"},
+    ])
+    assert out["added"] == ["Tomates (sliced + cherry, 250 g)"]
+    assert out["merged"] == ["Lait (1 L + entier + 2 L)"]
+    assert len(client.applied[0][0]) == 2
+
+
+def test_add_items_merges_a_qualified_name_into_the_existing_item(env):
+    client, _, call = env
+    out = call("add_items", items=[{"name": "entier lait"}])
+    assert out["added"] == [] and out["merged"] == ["Lait (1 L + entier)"]
+
+
+def test_add_items_reports_names_outside_the_catalog(env):
+    _, _, call = env
+    out = call("add_items", items=[{"name": "Quinoa"}, {"name": "tomate"}])
+    assert out["added"] == ["Quinoa", "Tomates"] and out["not_in_catalog"] == ["Quinoa"]
+
+
+def test_an_item_on_the_list_under_that_name_wins_over_the_split(env):
+    client, _, call = env
+    client.to_buy.append(Item("i3", "Sauce tomate", ""))
+    out = call("add_items", items=[{"name": "sauce tomate", "spec": "2"}])
+    assert out["merged"] == ["Sauce tomate (2)"] and out["added"] == []
+
+
+def test_a_qualified_name_never_removes_or_completes_the_plain_item(env):
+    client, _, call = env
+    for tool_name in ("remove_items", "complete_items"):
+        out = call(tool_name, names=["chocolat lait"])
+        assert out == {"list": "Courses", "done": [], "not_found": ["chocolat lait"]}
+    assert client.applied == []
+
+
+def test_qualified_long_spec_stays_within_the_limit(env):
+    client, _, call = env
+    call("add_items", items=[{"name": "x" * 90 + " tomate", "spec": "y" * 200}])
+    assert len(client.applied[0][0][0]["spec"]) <= 200
+
+
+def test_get_list_gives_the_language(env):
+    _, _, call = env
+    assert call("get_list")["language"] == "fr-FR"
+
+
+def test_staple_with_a_qualifier_is_not_added_twice(env):
+    client, store, call = env
+    set_staples(store, [{"name": "entier lait", "spec": ""}, {"name": "bio tomate", "spec": "1 kg"}])
+    assert call("add_staples")["added"] == ["Tomates"]  # Lait is already on the list
+    assert client.applied[0][0] == [{"itemId": "Tomates", "spec": "bio, 1 kg", "uuid": None}]
