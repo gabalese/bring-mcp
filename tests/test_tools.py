@@ -285,6 +285,13 @@ def test_get_list_gives_the_language(env):
     assert call("get_list")["language"] == "fr-FR"
 
 
+def test_two_staples_of_one_item_make_one_change(env):
+    client, store, call = env
+    set_staples(store, [{"name": "rouge tomate", "spec": "1 kg"}, {"name": "cerise tomate", "spec": ""}])
+    assert call("add_staples")["added"] == ["Tomates"]
+    assert client.applied[0][0] == [{"itemId": "Tomates", "spec": "rouge, 1 kg + cerise", "uuid": None}]
+
+
 def test_staple_with_a_qualifier_is_not_added_twice(env):
     client, store, call = env
     set_staples(store, [{"name": "entier lait", "spec": ""}, {"name": "bio tomate", "spec": "1 kg"}])

@@ -213,6 +213,9 @@ SPOKEN = [
     ("butter beans", None, None),
     ("red wine vinegar", None, None),
     ("succo di limone", None, None),
+    # The last word is an item, but the phrase is Italian: its head is the first word, unknown.
+    ("vellutata di zucca", None, None),
+    ("filetto di salmone", None, None),
     ("tomato sauce", ("Sugo di pomodoro", ""), ("Tomato sauce", "")),
     ("succo di mela", ("Succo di mela", ""), ("Apple juice", "")),
     ("egg noodles", None, None),
@@ -229,6 +232,17 @@ def test_resolve_spoken_names(said, italian, english):
     for locale, expected in (("it-IT", italian), ("en-GB", english)):
         name, spec, in_catalog = asyncio.run(_bilingual_client(locale).resolve("u1", said))
         assert (name, spec, in_catalog) == ((*expected, True) if expected else (said, "", False)), locale
+
+
+def test_built_specs_stay_within_the_limit():
+    from bring_mcp.bring_client import MAX_SPEC, join_spec
+
+    assert join_spec("sliced", "2") == "sliced, 2" and join_spec("", "2") == "2" and join_spec("sliced", "") == "sliced"
+    long = join_spec("q" * 300, "1 kg")
+    assert len(long) == MAX_SPEC and long.endswith(", 1 kg")  # the quantity survives, not the qualifier
+    assert join_spec("sliced", "y" * 300) == "y" * MAX_SPEC
+    assert len(merge_spec("a" * 150, "b" * 150)) == MAX_SPEC
+    assert merge_spec("x" * 300, "") == "x" * 300  # a long spec set in the app is left alone
 
 
 def test_a_stem_shared_by_two_items_designates_neither():

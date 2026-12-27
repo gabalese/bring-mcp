@@ -172,16 +172,17 @@ class BringClient:
         if hit := self._match(bring, list_uuid, _words(name)):
             return Resolved(hit, "", True)
         for lang in self._languages(bring, list_uuid):
-            if lang not in HEAD_LAST and lang not in HEAD_FIRST:
+            if (lang not in HEAD_LAST and lang not in HEAD_FIRST) or lang not in _shipped_catalogs():
                 continue
             for n in range(len(tokens) - 1, 0, -1):
                 head, rest = (tokens[-n:], tokens[:-n]) if lang in HEAD_LAST else (tokens[:n], tokens[n:])
-                # A word the list's language shares ("pasta") is that language's item, whatever the phrase's.
-                names, local = self._local_index(bring, list_uuid)
                 head_words = _words(" ".join(head))
-                hit = names.get(local.exact.get(_join(head_words, ""), "")) or self._match_in(
-                    bring, list_uuid, lang, head_words
-                )
+                hit = self._match_in(bring, list_uuid, lang, head_words)
+                if _shipped_catalogs()[lang].get(head_words):
+                    # A word of the phrase's language that the list's language has too ("wholemeal pasta"
+                    # on an Italian list) is the list's item of that name, not its translation.
+                    names, local = self._local_index(bring, list_uuid)
+                    hit = names.get(local.exact.get(_join(head_words, ""), "")) or hit
                 if not hit:
                     continue
                 rest_words = _words(" ".join(rest))
@@ -343,9 +344,17 @@ def find(items: list[Item], name: str) -> Item | None:
     return next((i for i in items if normalize(i.name) == key), None)
 
 
-def join_spec(qualifier: str, spec: str, limit: int = 200) -> str:
-    """Spec of an item whose name carried a qualifier: "sliced" + "2" -> "sliced, 2"."""
-    return ", ".join(part for part in (qualifier.strip(), spec.strip()) if part)[:limit].strip()
+MAX_SPEC = 200  # what the tools accept as a spec; a spec we build stays within it
+
+
+def join_spec(qualifier: str, spec: str, limit: int = MAX_SPEC) -> str:
+    """Spec of an item whose name carried a qualifier: "sliced" + "2" -> "sliced, 2".
+
+    When both don't fit, the qualifier gives way: the spec is what the user asked for."""
+    spec = spec.strip()[:limit]
+    room = limit - len(spec) - 2 if spec else limit
+    qualifier = qualifier.strip()[: max(room, 0)].strip()
+    return ", ".join(part for part in (qualifier, spec) if part)
 
 
 def merge_spec(old: str, new: str) -> str:
@@ -354,4 +363,4 @@ def merge_spec(old: str, new: str) -> str:
         return new or old
     if not new:
         return old
-    return f"{old} + {new}"
+    return f"{old} + {new}"[:MAX_SPEC].strip()
