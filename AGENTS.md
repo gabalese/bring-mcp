@@ -140,6 +140,10 @@ README: keep it.
   once. A failed login itself is never retried (wrong credentials would double the
   attempts on every call and risk a rate limit on the Bring account). List settings (locales) are loaded at login: a list created later uses the
   account locale until the next login.
+- **Connections.** Bring closes a connection idle for about a minute (measured:
+  reused after 45 s, not after 75 s). The session keeps them `KEEPALIVE_SECONDS`
+  instead of aiohttp's 15 s, which saves the handshake between the calls of a
+  conversation. A request costs about 0.1 s from the server, a handshake 0.2 s.
 - **Accounts** must sign in with email and password; Google/Apple sign-in accounts
   need a password set in the Bring app first.
 - **de-CH only accounts.** bring-api loads no translation table for de-CH, so the

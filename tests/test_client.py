@@ -69,6 +69,29 @@ class FakeBring:
         return type("R", (), {"lists": lists})()
 
 
+def test_session_keeps_idle_connections_open(monkeypatch):
+    """Consecutive tool calls reuse the connection to Bring instead of reconnecting after 15 s."""
+    from bring_mcp import bring_client
+
+    class LoggedIn:
+        def __init__(self, session, email, password):
+            pass
+
+        async def login(self):
+            pass
+
+    monkeypatch.setattr(bring_client, "Bring", LoggedIn)
+
+    async def run():
+        client = BringClient("me@example.com", "pw", None)
+        await client.bring()
+        kept = client._session.connector._keepalive_timeout
+        await client.close()
+        return kept
+
+    assert asyncio.run(run()) == bring_client.KEEPALIVE_SECONDS > 15
+
+
 def _client_with(*fakes):
     client = BringClient("me@example.com", "pw", None)
     queue = list(fakes)

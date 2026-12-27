@@ -23,6 +23,10 @@ from bring_api.exceptions import BringAuthException
 
 T = TypeVar("T")
 
+# Bring closes a connection idle for about a minute; aiohttp would drop it after 15 s. Kept just
+# under Bring's limit, the calls of one conversation skip the TCP and TLS handshake (about 0.2 s).
+KEEPALIVE_SECONDS = 50
+
 
 @dataclass
 class Item:
@@ -60,7 +64,10 @@ class BringClient:
     async def bring(self) -> Bring:
         async with self._lock:
             if self._bring is None:
-                session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+                session = aiohttp.ClientSession(
+                    connector=aiohttp.TCPConnector(keepalive_timeout=KEEPALIVE_SECONDS),
+                    timeout=aiohttp.ClientTimeout(total=30),
+                )
                 bring = Bring(session, self.email, self.password)
                 try:
                     await bring.login()  # also loads list settings and catalog translations
