@@ -1,0 +1,42 @@
+name: Uptime
+
+# Checks the deployed server's /health every 15 minutes. A failed run makes GitHub
+# email whoever last changed this schedule (Settings → Notifications → Actions).
+# The URL is the HEALTH_URL repository secret, e.g. https://bring.example.com/health;
+# without it the check does nothing. GitHub pauses schedules after 60 days without
+# a commit to the repository: re-enable the workflow in the Actions tab if that happens.
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: uptime
+  cancel-in-progress: true
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: GET /health
+        env:
+          HEALTH_URL: ${{ secrets.HEALTH_URL }}
+        run: |
+          if [ -z "$HEALTH_URL" ]; then
+            echo "::notice::HEALTH_URL is not set, nothing to check"
+            exit 0
+          fi
+          # Three tries a minute apart, so one dropped connection is not an alert.
+          for try in 1 2 3; do
+            if body=$(curl -fsS --max-time 20 "$HEALTH_URL") && [ "$body" = '{"status":"ok"}' ]; then
+              echo "up (try $try)"
+              exit 0
+            fi
+            echo "try $try failed"
+            [ "$try" = 3 ] || sleep 60
+          done
+          echo "::error::The server did not answer on /health"
+          exit 1
