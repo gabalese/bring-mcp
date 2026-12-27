@@ -38,6 +38,11 @@ item...). This one gives the model tools shaped like the tasks you ask for:
 - **"Add 2 more litres of milk"**: an item already on the list gets its quantity
   merged instead of replaced, and names are matched against the Bring catalog
   (case, accents, simple plurals), so items land in the right section with their icon.
+- **Say it in your language**: a catalog item named in another language than the
+  list's is translated ("milk" or "pomodoro" on any list), and a catalog item is
+  one Bring can show to each person sharing the list in their own language. A qualifier goes to the item's detail:
+  "sliced bread" or "pane a fette" is Bread, *sliced*; "tomato sauce" stays
+  tomato sauce.
 - **Weekly staples**: keep the list of things you always buy and add the missing
   ones in one call, or from cron without any LLM.
 - **Works in claude.ai on the web and on your phone**, not only in Claude Desktop:
@@ -167,8 +172,12 @@ see [SECURITY.md](https://github.com/vdeabreu/bring-mcp/blob/main/SECURITY.md).
 
 - Catalog matching relies on bring-api's translation tables, read through private
   attributes; bring-api is pinned for that reason.
-- Name matching ignores case, accents and a final `s`/`x`; it doesn't know other
-  plurals or synonyms.
+- Name matching ignores case, accents and a final `s`/`x`, plus Italian and
+  English singular/plural endings; it doesn't know other plurals or synonyms.
+- A qualifier is only split from a name in English, German, Dutch, Swedish and
+  Norwegian (item last: "whole milk") and in Italian, French, Spanish and
+  Portuguese (item first: "latte intero"), and only when the other words don't
+  name a catalog item themselves. Anything else is stored as written.
 - Item photos, list sharing, notifications and loyalty cards are not supported.
 
 ## Development

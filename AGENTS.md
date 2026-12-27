@@ -118,6 +118,19 @@ README: keep it.
 - **Matching is ours.** Bring doesn't deduplicate "tomate" and "Tomates".
   `normalize()` ignores case, accents, œ/æ and a final s/x on words longer than 3
   letters; `find()` uses it to merge with existing items.
+- **Catalog lookup is by language.** `_Index` finds a catalog name exactly, then
+  by stem (`_stem()`: Italian and English singular/plural; a stem two items share
+  designates neither). `_match()` tries the list's language, the account's (the
+  app's), English, then the others, and only returns items the list's language
+  has a name for: a key missing from that table would be stored as its Swiss
+  German key.
+- **Splitting is for adding only.** `resolve()` moves a qualifier to the spec
+  ("whole milk" → Milk, "whole") when the catalog item is the head of the phrase
+  (`HEAD_LAST` / `HEAD_FIRST`) and the other words name no catalog item ("egg
+  noodles" stays whole). `add_items` and the staples use it; `lookup()` (update,
+  complete, remove) must not, or "remove tomato sauce" would remove the tomatoes.
+  New phrases worth supporting go in `SPOKEN` in `tests/test_client.py`, which
+  runs against the catalog bring-api ships.
 - **One operation, three effects.** `ADD` with an existing item's `uuid` replaces
   its spec (that's how `update_item` and merging work). `COMPLETE` moves an item to
   "recently bought"; `REMOVE` works on both sections.
@@ -127,6 +140,10 @@ README: keep it.
   once. A failed login itself is never retried (wrong credentials would double the
   attempts on every call and risk a rate limit on the Bring account). List settings (locales) are loaded at login: a list created later uses the
   account locale until the next login.
+- **Connections.** Bring closes a connection idle for about a minute (measured:
+  reused after 45 s, not after 75 s). The session keeps them `KEEPALIVE_SECONDS`
+  instead of aiohttp's 15 s, which saves the handshake between the calls of a
+  conversation. A request costs about 0.1 s from the server, a handshake 0.2 s.
 - **Accounts** must sign in with email and password; Google/Apple sign-in accounts
   need a password set in the Bring app first.
 - **de-CH only accounts.** bring-api loads no translation table for de-CH, so the
