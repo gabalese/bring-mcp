@@ -7,9 +7,9 @@ variables, point the claude.ai connector at the new URL.
 
 | Host | Config | Status |
 | --- | --- | --- |
-| Render | `render.yaml` | In use |
+| Any Linux VM (Oracle free tier, Hetzner, home server) | `compose.yml`, `deploy/caddy`, `deploy/apache` | In use on Oracle Cloud; upstream's guide: [deploy.md](deploy.md) |
+| Render | `render.yaml` | Used before the move to Oracle |
 | Fly.io | `fly.toml` | Written, not tested |
-| Any Linux VM (Oracle free tier, Hetzner, home server) | `compose.yml`, `deploy/caddy`, `deploy/apache` | Upstream's guide: [deploy.md](deploy.md) |
 
 ## Environment variables (every host)
 
@@ -32,6 +32,24 @@ pushing to `deploy`.
 
 Unlike the VM setup, `/mcp` is not restricted to Anthropic's IP ranges here: it
 is protected by OAuth only.
+
+## Oracle Cloud (Always Free VM)
+
+Follow [deploy.md](deploy.md) with Caddy. What differs on Oracle:
+
+- Shape `VM.Standard.E2.1.Micro` (1 GB), image Oracle Linux 9, user `opc`
+  (uid 1000, so `data/` needs no chown). Free resources exist only in the
+  account's home region.
+- An instance created together with a new VCN may get no public address: assign
+  an ephemeral one on the VNIC (IP administration → Edit).
+- Open TCP 80 and 443 twice: in the VCN's default security list, and on the host
+  with `firewall-cmd --permanent --add-service=http --add-service=https`.
+- Docker comes from Docker's CentOS repo, Caddy from the `@caddy/caddy` COPR.
+  SELinux needs `setsebool -P httpd_can_network_connect 1` for the proxy.
+- Add swap before building: package installs and `docker compose build` are slow
+  on 1 GB.
+- Oracle may stop Always Free instances it considers idle over 7 days; a stopped
+  instance can be started again from the console.
 
 ## Fly.io
 
