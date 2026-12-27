@@ -22,7 +22,8 @@ when changing it.
 - `src/bring_mcp/store.py`: SQLite key-value store (OAuth clients/tokens, Bring
   accounts, staples).
   `src/bring_mcp/staples.py`: staples, and the cron command `python -m bring_mcp.staples`.
-- `deploy/`: example reverse-proxy configs. `docs/deploy.md`: the full server guide.
+- `deploy/`: example reverse-proxy configs, and `redeploy.sh`, the one command the
+  deploy key of `.github/workflows/deploy.yml` may run on the host. `docs/deploy.md`: the full server guide.
 - `server.json`: the MCP Registry entry. `.github/workflows/release.yml`: publishing.
   The PyPI package holds all of `src/bring_mcp`, with its three commands.
 
