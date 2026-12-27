@@ -166,3 +166,45 @@ def test_store_is_private(tmp_path):
     Store(tmp_path / "sub" / "db.sqlite")
     assert (tmp_path / "sub").stat().st_mode & 0o777 == 0o700
     assert (tmp_path / "sub" / "db.sqlite").stat().st_mode & 0o777 == 0o600
+
+
+def test_staples_are_kept_per_account(tmp_path):
+    """With several accounts, each one has its own staples and its own list."""
+    store = Store(tmp_path / "db.sqlite")
+    clients = {"owner": FakeClient(), "ann@example.com": FakeClient()}
+    who = ["owner"]
+    mcp = MCPServer("test")
+    tools.register(mcp, lambda: (clients[who[0]], who[0]), store)
+
+    def call(tool_name, **args):
+        return json.loads(asyncio.run(mcp.call_tool(tool_name, args)).content[0].text)
+
+    set_staples(store, [{"name": "Pain", "spec": ""}])  # stored before accounts existed: the owner's
+    who[0] = "ann@example.com"
+    assert asyncio.run(mcp.call_tool("get_staples_list", {})).content == []
+    call("set_staples_list", items=[{"name": "lait"}])
+    assert call("add_staples")["added"] == ["Lait"]
+    assert clients["ann@example.com"].applied and not clients["owner"].applied
+    who[0] = "owner"
+    assert call("add_staples")["added"] == ["Pain"]
+
+
+def test_staples_command_goes_through_every_account(tmp_path, monkeypatch, capsys):
+    import functools
+
+    from bring_mcp import staples
+    from bring_mcp.accounts import Accounts
+
+    store = Store(tmp_path / "db.sqlite")
+    store.put("account", "ann@example.com", {"email": "ann@example.com", "password": "pw"})
+    store.put("account", "bob@example.com", {"email": "bob@example.com", "password": "pw"})  # no staples
+    set_staples(store, [{"name": "Pain", "spec": ""}])
+    set_staples(store, [{"name": "lait", "spec": ""}], "ann@example.com")
+    monkeypatch.setenv("BRING_EMAIL", "me@example.com")
+    monkeypatch.setenv("BRING_PASSWORD", "pw")
+    monkeypatch.setattr(staples, "Store", lambda _: store)
+    monkeypatch.setattr(staples, "BringClient", FakeClient)
+    monkeypatch.setattr(staples, "Accounts", functools.partial(Accounts, make_client=lambda *a: FakeClient()))
+    monkeypatch.setattr(FakeClient, "from_env", classmethod(lambda cls: cls()), raising=False)
+    assert asyncio.run(staples._main()) == 0
+    assert capsys.readouterr().out.splitlines() == ["Courses: Pain", "ann@example.com, Courses: Lait"]

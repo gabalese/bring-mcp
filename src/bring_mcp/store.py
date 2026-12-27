@@ -1,4 +1,4 @@
-"""Small SQLite key-value store: OAuth clients and tokens, staple items."""
+"""Small SQLite key-value store: OAuth clients and tokens, Bring accounts, staple items."""
 
 import json
 import os
@@ -18,7 +18,7 @@ def db_path() -> Path:
 
 class Store:
     def __init__(self, path: Path):
-        # OAuth tokens live here: owner-only directory and file, whatever the umask.
+        # OAuth tokens and Bring passwords live here: owner-only directory and file, whatever the umask.
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         path.touch(mode=0o600, exist_ok=True)
         path.chmod(0o600)
@@ -29,6 +29,9 @@ class Store:
     def get(self, kind: str, key: str) -> dict | None:
         row = self.db.execute("SELECT value FROM kv WHERE kind = ? AND key = ?", (kind, key)).fetchone()
         return json.loads(row[0]) if row else None
+
+    def keys(self, kind: str) -> list[str]:
+        return [key for (key,) in self.db.execute("SELECT key FROM kv WHERE kind = ? ORDER BY key", (kind,))]
 
     def put(self, kind: str, key: str, value: dict) -> None:
         self.db.execute("REPLACE INTO kv VALUES (?, ?, ?)", (kind, key, json.dumps(value)))

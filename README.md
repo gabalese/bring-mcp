@@ -111,9 +111,17 @@ The config file holds your Bring password: keep it readable by you only.
 ## Remote setup (claude.ai connector)
 
 `python -m bring_mcp.server` (or `bring-mcp-remote`) serves the same tools over
-streamable HTTP, behind a single-user OAuth password page, for claude.ai on the
-web and mobile. A Dockerfile and compose file are included, plus Apache and Caddy
-configs that only let Anthropic's IP ranges reach `/mcp`.
+streamable HTTP, behind an OAuth login page, for claude.ai on the web and mobile.
+A Dockerfile and compose file are included, plus Apache and Caddy configs that
+only let Anthropic's IP ranges reach `/mcp`.
+
+**Several people, each with their own Bring account.** One server can serve a
+household: everyone adds the connector in their own claude.ai account and, on the
+login page, types the server password (`MCP_PASSWORD`) followed by their own
+Bring email and password. That connection then only sees that account's lists,
+and has its own staples. With `BRING_EMAIL` / `BRING_PASSWORD` set on the server,
+leaving the Bring fields empty connects to that account; leave the two variables
+out if nobody should get an account just by knowing the server password.
 
 See **[docs/deploy.md](https://github.com/vdeabreu/bring-mcp/blob/main/docs/deploy.md)** for the full guide (Docker, reverse
 proxy, claude.ai, weekly staples).
@@ -133,6 +141,10 @@ proxy, claude.ai, weekly staples).
 - **Remote mode**:
   - OAuth with a 20+ character password, a lockout after 5 failures, and tokens
     stored in SQLite.
+  - The Bring email and password someone types on the login page are stored in
+    that same SQLite file (owner-only), in clear: Bring offers no way to keep a
+    session without the password. They are checked with Bring only after the
+    server password matched, and a refused Bring login counts toward the lockout.
   - Only claude.ai's callback can be registered as redirect URI, and the number of
     clients is capped.
   - The password page says which client asks and can't be framed by another site.
@@ -140,6 +152,8 @@ proxy, claude.ai, weekly staples).
   - The server refuses to listen on a public address, every tool call is logged,
     and the container is read-only and unprivileged.
 - **Remote mode, known limits:**
+  - Whoever runs the server can read the Bring passwords stored on it, and
+    whoever knows `MCP_PASSWORD` can use the account set in `BRING_EMAIL`.
   - The lockout is global: anyone can make *new* logins wait 15 minutes by failing
     5 times. Tokens already issued keep working.
   - Anyone can add your server URL as a connector in *their own* claude.ai account
@@ -168,8 +182,8 @@ ruff check .
 
 Tests don't need a Bring account: they cover the tools against a fake list
 (merging, catalog names, list lookup, staples), input validation, re-login after
-an expired session, and the OAuth flow (redirect allowlist, client cap, lockout,
-security headers, startup checks).
+an expired session, the OAuth flow (redirect allowlist, client cap, lockout,
+security headers, startup checks) and the separation between accounts.
 
 ## License
 

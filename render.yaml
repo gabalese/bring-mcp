@@ -10,7 +10,7 @@ services:
     # without someone triggering a deploy.
     autoDeploy: false
     healthCheckPath: /health
-    # OAuth clients, tokens and staples live in SQLite under /data (DATA_DIR in
+    # OAuth clients, tokens, staples and Bring accounts live in SQLite under /data (DATA_DIR in
     # the Dockerfile). Without a disk they are wiped on every deploy or restart.
     disk:
       name: bring-mcp-data
@@ -29,7 +29,8 @@ services:
       # Password of the OAuth page shown when adding the connector.
       - key: MCP_PASSWORD
         generateValue: true
-      # Set these two in the Render dashboard, never in this file.
+      # Set these two in the Render dashboard, never in this file. Optional: without
+      # them everyone signs in with their own Bring account on the login page.
       - key: BRING_EMAIL
         sync: false
       - key: BRING_PASSWORD

@@ -1,9 +1,10 @@
-"""OAuth login page of the remote server: password check and lockout."""
+"""OAuth login page of the remote server: password check, Bring account and lockout."""
 
 import asyncio
 import types
 
 import pytest
+from bring_api.exceptions import BringAuthException, BringRequestException
 from mcp.server.auth.provider import AuthorizationParams, RegistrationError
 from mcp.shared.auth import OAuthClientInformationFull
 from starlette.applications import Starlette
@@ -181,3 +182,107 @@ def test_logs_use_resolved_client_ip_not_raw_header(setup, caplog):
         client.post("/login", data={"req": new_request(), "password": "wrong"},
                     headers={"X-Forwarded-For": "1.2.3.4"})
     assert "1.2.3.4" not in caplog.text
+
+
+# --- Bring accounts: the login says which account the tokens belong to ---
+
+BRING = {"email": "Ann@example.com", "bring_password": "ann-pw"}
+
+
+@pytest.fixture
+def multi(setup):
+    """The provider of `setup`, with a Bring sign-in that accepts BRING and records its calls."""
+    provider, client, new_request = setup
+    calls = []
+
+    async def sign_in(email, password):
+        calls.append(email)
+        if email == "down@example.com":
+            raise BringRequestException("timeout")
+        if (email, password) != (BRING["email"], BRING["bring_password"]):
+            raise BringAuthException("refused")
+        return email.lower()
+
+    provider.sign_in = sign_in
+    return provider, client, new_request, calls
+
+
+def _tokens_for(provider, location: str):
+    """Exchange the code of a login redirect, then refresh once: the subjects along the chain."""
+    code = location.split("code=", 1)[1].split("&")[0]
+    info = OAuthClientInformationFull(client_id="c1", redirect_uris=[REDIRECT])
+
+    async def chain():
+        first = await provider.exchange_authorization_code(info, await provider.load_authorization_code(info, code))
+        refresh = await provider.load_refresh_token(info, first.refresh_token)
+        second = await provider.exchange_refresh_token(info, refresh, [])
+        return [
+            (await provider.load_access_token(first.access_token)),  # revoked by the refresh
+            refresh.subject,
+            (await provider.load_access_token(second.access_token)).subject,
+            (await provider.load_refresh_token(info, second.refresh_token)).subject,
+        ]
+
+    return asyncio.run(chain())
+
+
+def test_bring_login_sets_the_subject_through_refresh(multi):
+    provider, client, new_request, _ = multi
+    r = client.post("/login", data={"req": new_request(), "password": PASSWORD, **BRING})
+    assert r.status_code == 302
+    assert _tokens_for(provider, r.headers["location"]) == [None, "ann@example.com"] + ["ann@example.com"] * 2
+
+
+def test_empty_bring_fields_use_the_server_account(multi):
+    provider, client, new_request, calls = multi
+    r = client.post("/login", data={"req": new_request(), "password": PASSWORD})
+    assert r.status_code == 302 and calls == []
+    assert _tokens_for(provider, r.headers["location"])[1:] == ["owner"] * 3
+
+
+def test_bring_fields_required_without_a_server_account(multi):
+    provider, client, new_request, _ = multi
+    provider.default_subject = None
+    req = new_request()
+    page = client.get("/login", params={"req": req}).text
+    assert 'name="email"' in page and "Leave both empty" not in page
+    assert client.post("/login", data={"req": req, "password": PASSWORD}).status_code == 401
+    assert client.post("/login", data={"req": req, "password": PASSWORD, **BRING}).status_code == 302
+
+
+def test_bring_login_not_tried_without_the_server_password(multi):
+    _, client, new_request, calls = multi
+    assert client.post("/login", data={"req": new_request(), "password": "wrong", **BRING}).status_code == 401
+    assert calls == []
+
+
+def test_wrong_bring_password_counts_toward_the_lockout(multi):
+    _, client, new_request, _ = multi
+    req = new_request()
+    wrong = {"req": req, "password": PASSWORD, "email": BRING["email"], "bring_password": "guess"}
+    assert [client.post("/login", data=wrong).status_code for _ in range(6)] == [401] * 5 + [429]
+    assert client.post("/login", data={"req": req, "password": PASSWORD, **BRING}).status_code == 429
+
+
+def test_bring_unreachable_is_not_a_failed_attempt(multi):
+    provider, client, new_request, _ = multi
+    req = new_request()
+    data = {"req": req, "password": PASSWORD, "email": "down@example.com", "bring_password": "x"}
+    assert [client.post("/login", data=data).status_code for _ in range(6)] == [502] * 6
+    assert provider.failures == []
+    assert client.post("/login", data={"req": req, "password": PASSWORD, **BRING}).status_code == 302  # still usable
+
+
+def test_bring_password_never_logged_or_echoed(multi, caplog):
+    _, client, new_request, _ = multi
+    with caplog.at_level("INFO", logger="bring-mcp.auth"):
+        bad = client.post("/login", data={"req": new_request(), "password": PASSWORD,
+                                          "email": BRING["email"], "bring_password": "s3cret-guess"})
+        client.post("/login", data={"req": new_request(), "password": PASSWORD, **BRING})
+    assert "s3cret-guess" not in caplog.text + bad.text and BRING["bring_password"] not in caplog.text
+    assert "account ann@example.com" in caplog.text
+
+
+def test_page_without_sign_in_has_no_bring_fields(setup):
+    _, client, new_request = setup
+    assert 'name="email"' not in client.get("/login", params={"req": new_request()}).text

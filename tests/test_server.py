@@ -28,6 +28,13 @@ def test_starts_with_all_tools(tmp_path):
     assert "add_items" in r.stdout and "fetch_recipe" in r.stdout
 
 
+def test_starts_without_a_bring_account(tmp_path):
+    """Everyone then signs in with their own Bring account; half a configuration is still an error."""
+    assert _import_server(tmp_path, BRING_EMAIL=None, BRING_PASSWORD=None).returncode == 0
+    r = _import_server(tmp_path, BRING_PASSWORD=None)
+    assert r.returncode != 0 and "BRING_EMAIL and BRING_PASSWORD must be set" in r.stderr
+
+
 def test_refuses_public_listen_address(tmp_path):
     r = _import_server(tmp_path, LISTEN_HOST="0.0.0.0")
     assert r.returncode != 0

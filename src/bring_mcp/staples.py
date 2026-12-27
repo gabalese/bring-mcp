@@ -1,30 +1,42 @@
 """Staple items, and a command that adds the missing ones to the list (no LLM involved).
 
+Each account has its own staples; the command goes through every account the server knows.
+
 Run it from cron, e.g. every Saturday at 9:00:
     0 9 * * 6  docker exec bring-mcp python -m bring_mcp.staples
 """
 
 import asyncio
+import os
+import sys
 
 from bring_api import BringItemOperation
+from bring_api.exceptions import BringException
 
+from .accounts import OWNER, Accounts
 from .bring_client import BringClient
 from .store import Store, db_path
 
 
-def get_staples(store: Store) -> list[dict[str, str]]:
-    return (store.get("staples", "default") or {}).get("items", [])
+def _key(subject: str) -> str:
+    return "default" if subject == OWNER else subject  # "default": the key used before accounts existed
 
 
-def set_staples(store: Store, items: list[dict[str, str]]) -> None:
-    store.put("staples", "default", {"items": items})
+def get_staples(store: Store, subject: str = OWNER) -> list[dict[str, str]]:
+    return (store.get("staples", _key(subject)) or {}).get("items", [])
 
 
-async def add_missing_staples(client: BringClient, store: Store, list_name: str | None = None) -> dict:
+def set_staples(store: Store, items: list[dict[str, str]], subject: str = OWNER) -> None:
+    store.put("staples", _key(subject), {"items": items})
+
+
+async def add_missing_staples(
+    client: BringClient, store: Store, list_name: str | None = None, subject: str = OWNER
+) -> dict:
     list_uuid, name = await client.resolve_list(list_name)
     to_buy, _ = await client.items(list_uuid)
     changes = []
-    for staple in get_staples(store):
+    for staple in get_staples(store, subject):
         if await client.lookup(list_uuid, to_buy, staple["name"]):
             continue
         item_id = await client.catalog_name(list_uuid, staple["name"])
@@ -33,17 +45,30 @@ async def add_missing_staples(client: BringClient, store: Store, list_name: str 
     return {"list": name, "added": [c["itemId"] for c in changes]}
 
 
-async def _main() -> None:
-    client = BringClient.from_env()
+async def _main() -> int:
+    store = Store(db_path())
+    owner = BringClient.from_env() if os.environ.get("BRING_EMAIL") or not store.keys("account") else None
+    accounts = Accounts(store, owner)
+    failed = 0
     try:
-        result = await add_missing_staples(client, Store(db_path()))
+        for subject in accounts.subjects():
+            if not get_staples(store, subject):
+                continue
+            who = "" if subject == OWNER else f"{subject}, "
+            try:
+                result = await add_missing_staples(accounts.client(subject), store, subject=subject)
+            except (BringException, ValueError) as e:
+                failed += 1
+                print(f"{who}error: {e}", file=sys.stderr)
+            else:
+                print(f"{who}{result['list']}: {', '.join(result['added']) or 'nothing to add'}")
     finally:
-        await client.close()
-    print(f"{result['list']}: {', '.join(result['added']) or 'nothing to add'}")
+        await accounts.close()
+    return 1 if failed else 0
 
 
 def main() -> None:
-    asyncio.run(_main())
+    sys.exit(asyncio.run(_main()))
 
 
 if __name__ == "__main__":

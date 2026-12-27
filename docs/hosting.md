@@ -15,7 +15,7 @@ variables, point the claude.ai connector at the new URL.
 
 | Variable | Value |
 | --- | --- |
-| `BRING_EMAIL`, `BRING_PASSWORD` | Bring account. Secret: set in the host's dashboard or secret store. |
+| `BRING_EMAIL`, `BRING_PASSWORD` | Bring account. Secret: set in the host's dashboard or secret store. Optional: other people, or everyone, can sign in with their own on the login page ([deploy.md](deploy.md#more-people-one-bring-account-each)). |
 | `MCP_PASSWORD` | 20+ characters, asked on the OAuth page. Secret. |
 | `PUBLIC_URL` | The public `https://` origin, no path, no trailing slash. |
 | `LISTEN_HOST=0.0.0.0`, `ALLOW_NON_LOOPBACK_LISTEN=true` | Only on hosts that put their own TLS proxy in front (Render, Fly, Docker). |

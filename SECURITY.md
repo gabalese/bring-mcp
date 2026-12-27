@@ -17,6 +17,8 @@ commit. You should get a first answer within a week.
   in a recipe page.
 - Bypassing the OAuth login, the lockout or the token checks of the remote server.
 - Leaking the Bring credentials or OAuth tokens.
+- On a server with several accounts, one connection reading or changing another
+  account's lists or staples.
 
 ## Out of scope
 
