@@ -64,6 +64,20 @@ fly deploy
 If the server exits with a SQLite permission error, the volume is not writable
 by uid 1000: fix its ownership once with `fly ssh console`.
 
+## Uptime check
+
+`.github/workflows/uptime.yml` requests `/health` every 15 minutes from GitHub
+Actions (free on a public repository) and fails when the server doesn't answer
+three times in a row; GitHub then emails whoever last changed the schedule. Set
+the URL once, as a secret so the host name stays out of the repository and logs:
+
+```bash
+gh secret set HEALTH_URL --body https://bring.example.com/health
+```
+
+GitHub runs schedules a few minutes late, and pauses them after 60 days without
+a commit: re-enable the workflow in the Actions tab then.
+
 ## Moving hosts
 
 1. Deploy on the new host and check `/health`.
