@@ -1,18 +1,22 @@
-"""Single-user OAuth 2.1 authorization server for the MCP endpoint.
+"""OAuth 2.1 authorization server for the MCP endpoint, for one household.
 
 claude.ai registers itself through dynamic client registration, then sends the
-user to /authorize. We redirect to a small password page; once the password
-matches MCP_PASSWORD we issue an authorization code. Clients and tokens live in
-SQLite so the connector survives container restarts.
+user to /authorize. We redirect to a small login page: the server password
+(MCP_PASSWORD) lets someone in, and their Bring email and password say which
+Bring account the connection uses (accounts.py). The authorization code and the
+tokens carry that account as their subject. Clients and tokens live in SQLite
+so the connector survives container restarts.
 
 Hardening:
 - only redirect URIs from ALLOWED_REDIRECT_URIS (claude.ai's callback by default)
   can be registered, and the number of stored clients is capped;
 - the password page shows which client is asking and where the code will go,
   and can't be framed by another site;
-- a global lockout after repeated wrong passwords. It's a single-user server, so
-  locking everyone out is acceptable: tokens already issued keep working, only
-  new logins wait.
+- a global lockout after repeated wrong passwords (the server's or a Bring
+  account's: the page must not become a way to guess Bring passwords). The server
+  is for a few people, so locking everyone out is acceptable: tokens already
+  issued keep working, only new logins wait;
+- the Bring login is only tried once the server password matched.
 
 Known limit: someone who adds *your* server URL as a connector in *their own*
 claude.ai account gets a genuine claude.ai authorization link. If you open it
@@ -27,6 +31,7 @@ import json
 import logging
 import secrets
 import time
+from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
 
 from mcp.server.auth.provider import (
@@ -38,10 +43,12 @@ from mcp.server.auth.provider import (
     TokenError,
     construct_redirect_uri,
 )
+from bring_api.exceptions import BringAuthException
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
+from .accounts import OWNER
 from .store import Store
 
 ACCESS_TTL = 3600
@@ -72,11 +79,18 @@ class PasswordOAuthProvider:
     def __init__(
         self, store: Store, password: str, public_url: str,
         allowed_redirect_uris: tuple[str, ...] | list[str] = DEFAULT_REDIRECT_URIS,
+        sign_in: Callable[[str, str], Awaitable[str]] | None = None,
+        default_subject: str | None = OWNER,
     ):
+        """`sign_in(email, password)` checks a Bring account and returns its subject (`Accounts.sign_in`);
+        without it the page only asks for the server password. `default_subject` is the account
+        used when the Bring fields are left empty, None if there is none."""
         if len(password) < MIN_PASSWORD_LENGTH:
             raise SystemExit(f"MCP_PASSWORD must be at least {MIN_PASSWORD_LENGTH} characters")
         self.store = store
         self.password = password
+        self.sign_in = sign_in
+        self.default_subject = default_subject
         self.failures: list[float] = []
         self.public_url = public_url.rstrip("/")
         self.allowed_redirect_uris = {u.strip() for u in allowed_redirect_uris if u.strip()}
@@ -138,7 +152,7 @@ class PasswordOAuthProvider:
             entry = self.pending.get(request_id)
             if not entry or entry[0] < time.time():
                 return _html(_page(expired), 400)
-            return _html(_page(form_request_id=request_id, requester=await self._requester(entry[1], entry[2])))
+            return _html(self._form(request_id, await self._requester(entry[1], entry[2])))
 
         form = await request.form()
         request_id = str(form.get("req", ""))
@@ -156,10 +170,27 @@ class PasswordOAuthProvider:
             self.failures.append(now)
             log.warning("wrong password from %s (%d/%d)", client_ip, len(self.failures), MAX_FAILURES)
             await asyncio.sleep(2)
-            requester = await self._requester(entry[1], entry[2])
-            return _html(_page("Wrong password.", form_request_id=request_id, requester=requester), 401)
+            return _html(self._form(request_id, await self._requester(entry[1], entry[2]), "Wrong password."), 401)
 
-        log.info("login ok from %s, client %s", client_ip, entry[1])
+        email, bring_password = str(form.get("email", "")).strip(), str(form.get("bring_password", ""))
+        subject = self.default_subject
+        if self.sign_in and (email or bring_password or not subject):
+            status, message = 401, "Bring refused this email and password."
+            try:
+                subject = await self.sign_in(email, bring_password)
+            except BringAuthException:
+                self.failures.append(now)
+                log.warning("Bring login refused from %s (%d/%d)", client_ip, len(self.failures), MAX_FAILURES)
+                await asyncio.sleep(2)
+            except Exception as e:  # Bring unreachable: not a guess, so not counted
+                log.warning("Bring login failed from %s: %s", client_ip, type(e).__name__)
+                status, message = 502, "Could not reach Bring, try again in a moment."
+            else:
+                status = 0
+            if status:
+                return _html(self._form(request_id, await self._requester(entry[1], entry[2]), message), status)
+
+        log.info("login ok from %s, client %s, account %s", client_ip, entry[1], subject)
         self.failures.clear()
         del self.pending[request_id]
         _, client_id, params = entry
@@ -172,7 +203,7 @@ class PasswordOAuthProvider:
             redirect_uri=params.redirect_uri,
             redirect_uri_provided_explicitly=params.redirect_uri_provided_explicitly,
             resource=params.resource,
-            subject="owner",
+            subject=subject,
         )
         self.store.put("code", code.code, code.model_dump(mode="json"))
         response = RedirectResponse(
@@ -191,7 +222,9 @@ class PasswordOAuthProvider:
 
     async def exchange_authorization_code(self, client, authorization_code: AuthorizationCode) -> OAuthToken:
         self.store.delete("code", authorization_code.code)
-        return self._issue(client.client_id, authorization_code.scopes, authorization_code.resource)
+        return self._issue(
+            client.client_id, authorization_code.scopes, authorization_code.resource, authorization_code.subject
+        )
 
     async def load_refresh_token(self, client: OAuthClientInformationFull, refresh_token: str):
         data = self.store.get("refresh", refresh_token)
@@ -203,7 +236,9 @@ class PasswordOAuthProvider:
         if scopes and not set(scopes) <= set(refresh_token.scopes):
             raise TokenError("invalid_scope", "requested scopes exceed the original grant")
         self._revoke_pair(refresh_token.token)
-        return self._issue(client.client_id, scopes or refresh_token.scopes, refresh_token.resource)
+        return self._issue(
+            client.client_id, scopes or refresh_token.scopes, refresh_token.resource, refresh_token.subject
+        )
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         data = self.store.get("access", token)
@@ -219,11 +254,17 @@ class PasswordOAuthProvider:
     async def exchange_identity_assertion(self, client, params) -> OAuthToken:
         raise TokenError("unsupported_grant_type")
 
-    def _issue(self, client_id: str, scopes: list[str], resource: str | None) -> OAuthToken:
+    def _form(self, request_id: str, requester: tuple[str, str], message: str = "") -> str:
+        accounts = None if not self.sign_in else "optional" if self.default_subject else "required"
+        return _page(message, form_request_id=request_id, requester=requester, accounts=accounts)
+
+    def _issue(
+        self, client_id: str, scopes: list[str], resource: str | None, subject: str | None = None
+    ) -> OAuthToken:
         self.store.purge_expired()
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         now = int(time.time())
-        common = {"client_id": client_id, "scopes": scopes, "resource": resource, "subject": "owner"}
+        common = {"client_id": client_id, "scopes": scopes, "resource": resource, "subject": subject or OWNER}
         self.store.put(
             "access", access, {**common, "token": access, "expires_at": now + ACCESS_TTL, "refresh": refresh}
         )
@@ -245,7 +286,11 @@ def _html(content: str, status_code: int = 200) -> HTMLResponse:
     return HTMLResponse(content, status_code=status_code, headers=SECURITY_HEADERS)
 
 
-def _page(message: str = "", form_request_id: str | None = None, requester: tuple[str, str] | None = None) -> str:
+def _page(
+    message: str = "", form_request_id: str | None = None, requester: tuple[str, str] | None = None,
+    accounts: str | None = None,
+) -> str:
+    """`accounts`: None hides the Bring fields, "optional" / "required" shows them."""
     form = ""
     if form_request_id:
         who = ""
@@ -255,9 +300,18 @@ def _page(message: str = "", form_request_id: str | None = None, requester: tupl
 The authorization will be sent to <b>{host}</b>.</div>
 <div class="warn">Only continue if you just clicked <i>Connect</i> yourself.
 If someone sent you this link, close this page.</div>"""
+        bring = ""
+        if accounts:
+            required = " required" if accounts == "required" else ""
+            hint = "" if required else " Leave both empty to use the server's own account."
+            bring = f"""
+  <label>Your Bring! account. The server keeps this password to reach your lists.{hint}</label>
+  <input type="email" name="email" placeholder="Bring! email" autocomplete="username" maxlength="254"{required}>
+  <input type="password" name="bring_password" placeholder="Bring! password" autocomplete="off"
+         maxlength="200"{required}>"""
         form = f"""{who}<form method="post" action="login">
   <input type="hidden" name="req" value="{html.escape(form_request_id)}">
-  <input type="password" name="password" placeholder="Password" autofocus required>
+  <input type="password" name="password" placeholder="Server password" autofocus required>{bring}
   <button type="submit">Authorize</button>
 </form>"""
     return f"""<!doctype html>
@@ -272,6 +326,7 @@ input, button {{ width: 100%; box-sizing: border-box; padding: .7rem; margin-top
                 border-radius: 8px; border: 1px solid #ccc; }}
 button {{ background: #ee524f; color: #fff; border: 0; cursor: pointer; }}
 p {{ color: #b33; }}
+label {{ display: block; margin-top: 1.2rem; font-size: .9rem; }}
 .who {{ margin: .4rem 0 .8rem; line-height: 1.5; }}
 .warn {{ font-size: .9rem; padding: .6rem .8rem; border-radius: 8px; background: #fff4d6; color: #5c4400; }}
 @media (prefers-color-scheme: dark) {{ body {{ background: #1b1b1b; color: #eee; }} main {{ background: #262626; }}

@@ -13,10 +13,14 @@ when changing it.
   `find`, `merge_spec`).
 - `src/bring_mcp/__main__.py`: local stdio server (`bring-mcp`).
   `src/bring_mcp/server.py`: remote HTTP server for claude.ai (OAuth, audit log).
-- `src/bring_mcp/auth.py`: OAuth provider (password page, lockout, redirect
+- `src/bring_mcp/accounts.py`: the remote server's Bring accounts (`Accounts`):
+  sign-in from the login page, one `BringClient` per account, `current()` picks
+  the one of the request's token.
+- `src/bring_mcp/auth.py`: OAuth provider (login page, lockout, redirect
   allowlist). Ported from proton-mcp's `remote/auth.py`: a security fix in one
   probably applies to the other.
-- `src/bring_mcp/store.py`: SQLite key-value store (OAuth clients/tokens, staples).
+- `src/bring_mcp/store.py`: SQLite key-value store (OAuth clients/tokens, Bring
+  accounts, staples).
   `src/bring_mcp/staples.py`: staples, and the cron command `python -m bring_mcp.staples`.
 - `deploy/`: example reverse-proxy configs. `docs/deploy.md`: the full server guide.
 - `server.json`: the MCP Registry entry. `.github/workflows/release.yml`: publishing.
@@ -33,7 +37,8 @@ docker build -t bring-mcp .
 
 Tests need no Bring account and no network: `tests/test_tools.py` runs the tools
 against a `FakeClient`, `tests/test_client.py` fakes `bring_api.Bring` including
-its private attributes. `server.py` reads its configuration at import time, so
+its private attributes, `tests/test_accounts.py` calls a tool over HTTP with two
+tokens. `server.py` reads its configuration at import time, so
 `tests/test_server.py` imports it in a subprocess.
 
 ## Releasing
@@ -76,8 +81,18 @@ README: keep it.
   with its traceback and reported as a generic message.
 - **Shared lists are untrusted too.** Item names come from everyone the list is
   shared with; `INSTRUCTIONS` tell the model to treat them as data.
+- **Accounts stay separate.** On the remote server a token's `subject` is its
+  Bring account: `"owner"` for the one in the environment, otherwise the
+  lowercased email typed on the login page. The subject must survive code →
+  token → refresh (`auth.py`), every tool gets its client and its staples from
+  `current()`, never from a shared variable, and a tool must not take an account
+  as argument. `test_each_token_reaches_its_own_account` guards this.
+- **Bring passwords.** The login page tries a Bring login only after
+  `MCP_PASSWORD` matched, counts a refused one toward the lockout, and never logs
+  or echoes the form. Stored accounts (`account` rows) hold the password in clear
+  because bring-api cannot restore a session without it.
 - **Private data directory.** `Store` creates the directory 0700 and the SQLite
-  file 0600: it holds OAuth tokens.
+  file 0600: it holds OAuth tokens and Bring passwords.
 - **Remote hardening.** The HTTP server refuses a non-loopback `LISTEN_HOST` unless
   `ALLOW_NON_LOOPBACK_LISTEN=true` (`_check_listen_host`); `MCP_PASSWORD` must be
   20+ characters; OAuth registration only accepts the claude.ai callback URLs; the
@@ -119,6 +134,9 @@ README: keep it.
 
 ## MCP SDK notes (mcp 2.3.0)
 
+- Inside a tool, `get_access_token()` gives the caller's token over streamable
+  HTTP: a session belongs to the subject that opened it, and the SDK answers 404
+  when its id comes with another subject's token.
 - The server class is `mcp.server.mcpserver.MCPServer`. `Tool` fields are
   snake_case (`input_schema`, `annotations.read_only_hint`).
 - `Annotated[..., Field(...)]` parameters become JSON Schema constraints and are

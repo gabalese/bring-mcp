@@ -1,7 +1,8 @@
 """Remote Bring! MCP server: streamable HTTP + OAuth, for claude.ai custom connectors.
 
 Same tools as the local stdio server (tools.py). Differences:
-- every request needs an OAuth token (password page, see auth.py);
+- every request needs an OAuth token (login page, see auth.py);
+- each token belongs to a Bring account (accounts.py), so several people can connect, each to their own;
 - every tool call is logged with its arguments.
 """
 
@@ -18,6 +19,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from . import tools
+from .accounts import OWNER, Accounts
 from .auth import DEFAULT_REDIRECT_URIS, SCOPE, PasswordOAuthProvider
 from .bring_client import BringClient
 from .store import Store, db_path
@@ -73,8 +75,13 @@ if not os.environ.get("MCP_PASSWORD"):
     raise SystemExit("MCP_PASSWORD must be set")
 
 store = Store(db_path())
-provider = PasswordOAuthProvider(store, os.environ["MCP_PASSWORD"], PUBLIC_URL, ALLOWED_REDIRECT_URIS)
-client = BringClient.from_env()
+# BRING_EMAIL / BRING_PASSWORD are optional here: without them everyone signs in with their own Bring account.
+owner = BringClient.from_env() if os.environ.get("BRING_EMAIL") or os.environ.get("BRING_PASSWORD") else None
+accounts = Accounts(store, owner)
+provider = PasswordOAuthProvider(
+    store, os.environ["MCP_PASSWORD"], PUBLIC_URL, ALLOWED_REDIRECT_URIS,
+    sign_in=accounts.sign_in, default_subject=OWNER if owner else None,
+)
 
 mcp = MCPServer(
     name="bring",
@@ -92,7 +99,7 @@ mcp = MCPServer(
         revocation_options=RevocationOptions(enabled=True),
     ),
 )
-tools.register(mcp, client, store, log_calls=True)
+tools.register(mcp, accounts.current, store, log_calls=True)
 
 
 @mcp.custom_route("/login", methods=["GET", "POST"])

@@ -13,6 +13,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import AfterValidator, BaseModel, Field
 
+from .accounts import OWNER
 from .bring_client import BringClient, merge_spec
 from .staples import add_missing_staples, get_staples, set_staples
 from .store import Store
@@ -57,8 +58,23 @@ Items = Annotated[list[NewItem], Field(max_length=MAX_ITEMS)]
 Names = Annotated[list[ItemName], Field(max_length=MAX_ITEMS)]
 
 
-def register(mcp: MCPServer, client: BringClient, store: Store, log_calls: bool = False) -> None:
-    """Add the tools and prompts to `mcp`. With log_calls, each call is logged with its arguments."""
+def register(
+    mcp: MCPServer,
+    client: BringClient | Callable[[], tuple[BringClient, str]],
+    store: Store,
+    log_calls: bool = False,
+) -> None:
+    """Add the tools and prompts to `mcp`. With log_calls, each call is logged with its arguments.
+
+    `client` is the Bring account to use, or for a server with several accounts a function
+    returning (client, subject) for the request being handled (`Accounts.current`)."""
+    if isinstance(client, BringClient):
+        single = client
+
+        def current() -> tuple[BringClient, str]:
+            return single, OWNER
+    else:
+        current = client
 
     def tool(annotations: ToolAnnotations) -> Callable:
         """Register `fn` as a tool. Bring and lookup errors reach the model as their message; any other
@@ -68,17 +84,19 @@ def register(mcp: MCPServer, client: BringClient, store: Store, log_calls: bool 
             @functools.wraps(fn)
             async def wrapper(*args, **kwargs):
                 start = time.monotonic()
+                user = "?"
                 try:
+                    user = current()[1]
                     result = await fn(*args, **kwargs)
                 except (BringException, ValueError) as e:
                     if log_calls:
-                        audit.warning("tool=%s args=%s error=%r", fn.__name__, kwargs, str(e)[:200])
+                        audit.warning("user=%s tool=%s args=%s error=%r", user, fn.__name__, kwargs, str(e)[:200])
                     raise ToolError(str(e)) from e
                 except Exception as e:
-                    audit.exception("tool=%s args=%s unexpected error", fn.__name__, kwargs)
+                    audit.exception("user=%s tool=%s args=%s unexpected error", user, fn.__name__, kwargs)
                     raise ToolError("Unexpected server error, see the server logs.") from e
                 if log_calls:
-                    audit.info("tool=%s args=%s ok %.1fs", fn.__name__, kwargs, time.monotonic() - start)
+                    audit.info("user=%s tool=%s args=%s ok %.1fs", user, fn.__name__, kwargs, time.monotonic() - start)
                 return result
 
             return mcp.tool(annotations=annotations)(wrapper)
@@ -88,11 +106,13 @@ def register(mcp: MCPServer, client: BringClient, store: Store, log_calls: bool 
     @tool(READ_ONLY)
     async def list_lists() -> list[dict[str, str]]:
         """List the available Bring! shopping lists."""
+        client, _ = current()
         return await client.lists()
 
     @tool(READ_ONLY)
     async def get_list(list: ListArg = None) -> dict:
         """Items to buy and recently bought items of a list."""
+        client, _ = current()
         uuid, name = await client.resolve_list(list)
         to_buy, recent = await client.items(uuid)
         return {
@@ -104,6 +124,7 @@ def register(mcp: MCPServer, client: BringClient, store: Store, log_calls: bool 
     @tool(WRITES)
     async def add_items(items: Items, list: ListArg = None) -> dict:
         """Add items. If an item is already on the list, the specifications are merged."""
+        client, _ = current()
         uuid, list_name = await client.resolve_list(list)
         to_buy, _ = await client.items(uuid)
         changes, added, merged = [], [], []
@@ -123,6 +144,7 @@ def register(mcp: MCPServer, client: BringClient, store: Store, log_calls: bool 
     @tool(WRITES)
     async def update_item(name: ItemName, spec: Spec, list: ListArg = None) -> dict:
         """Replace the specification (quantity/detail) of an item on the list."""
+        client, _ = current()
         uuid, list_name = await client.resolve_list(list)
         to_buy, _ = await client.items(uuid)
         existing = await client.lookup(uuid, to_buy, name)
@@ -133,6 +155,7 @@ def register(mcp: MCPServer, client: BringClient, store: Store, log_calls: bool 
         return {"list": list_name, "updated": existing.name, "spec": spec}
 
     async def move(names: list[str], list: str | None, operation: BringItemOperation) -> dict:
+        client, _ = current()
         uuid, list_name = await client.resolve_list(list)
         to_buy, recent = await client.items(uuid)
         pool = to_buy if operation == BringItemOperation.COMPLETE else to_buy + recent
@@ -167,24 +190,27 @@ def register(mcp: MCPServer, client: BringClient, store: Store, log_calls: bool 
         `pantry` = ingredient usually already at home (salt, pepper...). Adds nothing to the list:
         adjust the quantities to the number of servings, then call add_items.
         """
+        client, _ = current()
         uuid, _ = await client.resolve_list(list)
         return await client.parse_recipe(uuid, url)
 
     @tool(READ_ONLY)
     async def get_staples_list() -> list[dict[str, str]]:
         """Staple items that add_staples (and the weekly job) add when they're missing from the list."""
-        return get_staples(store)
+        return get_staples(store, current()[1])
 
     @tool(DELETES)
     async def set_staples_list(items: Items) -> list[dict[str, str]]:
         """Replace the whole staples list."""
-        set_staples(store, [i.model_dump() for i in items])
-        return get_staples(store)
+        subject = current()[1]
+        set_staples(store, [i.model_dump() for i in items], subject)
+        return get_staples(store, subject)
 
     @tool(WRITES)
     async def add_staples(list: ListArg = None) -> dict:
         """Add to the shopping list the staple items that aren't on it yet."""
-        return await add_missing_staples(client, store, list)
+        client, subject = current()
+        return await add_missing_staples(client, store, list, subject)
 
     @mcp.prompt()
     def add_recipe(recipe: str, servings: str = "") -> str:

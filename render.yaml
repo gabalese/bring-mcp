@@ -1,0 +1,37 @@
+# Render Blueprint for the remote Bring! MCP server (claude.ai connector).
+# See docs/hosting.md for the other hosts this repo can move to.
+services:
+  - type: web
+    name: bring-mcp
+    runtime: docker
+    plan: starter
+    region: frankfurt
+    # Deploys are manual: nothing reaches the server holding the Bring password
+    # without someone triggering a deploy.
+    autoDeploy: false
+    healthCheckPath: /health
+    # OAuth clients, tokens, staples and Bring accounts live in SQLite under /data (DATA_DIR in
+    # the Dockerfile). Without a disk they are wiped on every deploy or restart.
+    disk:
+      name: bring-mcp-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      # Render terminates TLS and reaches the container over its private network,
+      # so the server has to listen on all interfaces. PORT is set by Render.
+      - key: LISTEN_HOST
+        value: 0.0.0.0
+      - key: ALLOW_NON_LOOPBACK_LISTEN
+        value: "true"
+      # The service's own https://<name>.onrender.com URL, without trailing slash.
+      - key: PUBLIC_URL
+        sync: false
+      # Password of the OAuth page shown when adding the connector.
+      - key: MCP_PASSWORD
+        generateValue: true
+      # Set these two in the Render dashboard, never in this file. Optional: without
+      # them everyone signs in with their own Bring account on the login page.
+      - key: BRING_EMAIL
+        sync: false
+      - key: BRING_PASSWORD
+        sync: false
