@@ -64,6 +64,36 @@ fly deploy
 If the server exits with a SQLite permission error, the volume is not writable
 by uid 1000: fix its ownership once with `fly ssh console`.
 
+## Automatic deploys
+
+`.github/workflows/deploy.yml` redeploys the VM over SSH after CI passes on
+`main` (or by hand: `gh workflow run deploy.yml`). It logs in with a key that can
+do one thing, run [`deploy/redeploy.sh`](../deploy/redeploy.sh): fast-forward the
+checkout to `origin/main`, rebuild the container, wait for `/health`.
+
+Set it up once, on the VM (its checkout must be on `main`):
+
+```bash
+install -m 755 -D deploy/redeploy.sh ~/bin/bring-mcp-redeploy
+ssh-keygen -t ed25519 -N "" -C bring-mcp-deploy -f /tmp/deploy_key
+echo "restrict,command=\"$HOME/bin/bring-mcp-redeploy\" $(cat /tmp/deploy_key.pub)" >> ~/.ssh/authorized_keys
+```
+
+Then store the secrets and delete the key file:
+
+```bash
+gh secret set DEPLOY_SSH_KEY < /tmp/deploy_key && rm /tmp/deploy_key /tmp/deploy_key.pub
+gh secret set DEPLOY_USER --body opc
+gh secret set DEPLOY_HOST --body bring.example.com
+gh secret set DEPLOY_KNOWN_HOSTS --body "bring.example.com $(cat /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f1,2)"
+```
+
+What this trusts: anyone who can push to `main`, or change its workflows, decides
+what runs on the VM, which holds the Bring passwords. The key itself gives no
+shell, so a leak of the secret only lets someone redeploy `main`. Port 22 has to
+be reachable from GitHub's runners. `redeploy.sh` is installed outside the
+checkout: update the copy by hand when it changes.
+
 ## Uptime check
 
 `.github/workflows/uptime.yml` requests `/health` every 15 minutes from GitHub
